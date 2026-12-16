@@ -3863,7 +3863,8 @@ function initTracksData(){
     const t = {
       id: item.id, name: item.name, file: item.file, kind: 'mp3', idx: i,
       volume: MP3_DEFAULT_VOLUME, on: false, fade: 0, fadeDur: 0.45, waiting: false,
-      failed: false, errorDetail: '', audio: null, el: null, dispLevel: 0, levelLast: -1
+      failed: false, errorDetail: '', audio: null, el: null, dispLevel: 0, levelLast: -1,
+      retryTimer: 0, retryCount: 0
     };
     tracks.push(t);
     trackById.set(t.id, t);
@@ -4117,6 +4118,7 @@ function markTrackFailed(t, detail){
     try { t.gainNode.gain.setTargetAtTime(0, audioCtx.currentTime, 0.03); } catch (e) {}
   }
   const already = t.failed && t.errorDetail === detail;
+  if (t.retryTimer) { clearTimeout(t.retryTimer); t.retryTimer = 0; }
   t.failed = true;
   t.errorDetail = detail || '加载失败';
   t.on = false;
@@ -4135,6 +4137,8 @@ function retryTrack(t){
   if (t.kind !== 'mp3' || !t.audio || !t.failed) return;
   t.failed = false;
   t.errorDetail = '';
+  t.retryCount = 0;
+  if (t.retryTimer) { clearTimeout(t.retryTimer); t.retryTimer = 0; }
   try { t.audio.load(); } catch (e) {}
   renderErrorBanner();
   refreshTrackStatuses();
@@ -4167,13 +4171,32 @@ function safePlay(t){
     return;
   }
   if (p && typeof p.then === 'function') {
-    p.then(function(){ t.waiting = false; }).catch(function(err){
+    p.then(function(){ t.waiting = false; t.retryCount = 0; }).catch(function(err){
       t.waiting = false;
       handlePlayError(t, err);
     });
   } else {
     t.waiting = false;
   }
+}
+
+/* play() 等待网络时被 pause()/切换场景打断，浏览器会抛 AbortError。
+ * 这并不代表文件有问题（真正的加载/解码失败会走 <audio> 的 error 事件），
+ * 不能把它标成“加载失败”；如果此刻仍需要这条音轨，稍等后自动重新起播。 */
+function schedulePlayRetry(t){
+  if (t.retryTimer) return;
+  t.retryCount = (t.retryCount || 0) + 1;
+  const delay = Math.min(1600, 180 * t.retryCount);
+  t.retryTimer = setTimeout(function(){
+    t.retryTimer = 0;
+    if (t.kind !== 'mp3' || !t.audio || t.failed) return;
+    if (!transport.playing || !t.on) return;
+    if (t.audio.paused) {
+      t.fade = 0;
+      applyMp3Volume(t);
+      safePlay(t);
+    }
+  }, delay);
 }
 
 function handlePlayError(t, err){
@@ -4184,6 +4207,15 @@ function handlePlayError(t, err){
     for (let i = 0; i < tracks.length; i++) if (tracks[i].kind === 'mp3') tracks[i].waiting = false;
     syncNoiseTargets(true);
     updateUI();
+    return;
+  }
+  if (name === 'AbortError') {
+    /* 如果媒体元素本身已经报错（audio.error 非空），才按真正的加载/解码失败处理 */
+    if (t.audio && t.audio.error) { onAudioError(t); return; }
+    t.fade = 0;
+    t.waiting = false;
+    applyMp3Volume(t);
+    schedulePlayRetry(t);
     return;
   }
   markTrackFailed(t, '播放失败（' + name + '）');
