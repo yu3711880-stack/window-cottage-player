@@ -4,7 +4,7 @@
 
 ## 在线访问
 
-开启 GitHub Pages 后：<https://yu3711880-stack.github.io/window-cottage/>
+<https://yu3711880-stack.github.io/window-cottage-player/>
 
 ## 本地运行
 
